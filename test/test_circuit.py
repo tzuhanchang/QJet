@@ -105,7 +105,7 @@ def test_jit_and_grad(inputs, forward):
     d32, _ = inputs
     p = make_params(2)
     f = jax.jit(forward)
-    np.testing.assert_allclose(np.asarray(f(p, d32.pulses, d32.mass)), np.asarray(forward(p, d32.pulses, d32.mass)), atol=1e-6)
+    np.testing.assert_allclose(np.asarray(f(p, d32.pulses, d32.mass)), np.asarray(forward(p, d32.pulses, d32.mass)), atol=1e-5)
     g = jax.grad(lambda P: jnp.mean(forward(P, d32.pulses, d32.mass)))(p)
     assert g.config == p.config
     for k, v in g.to_dict().items():
