@@ -57,9 +57,9 @@ def test_fitresult_and_tagger_roundtrip(sets, tmp_path):
     assert tag.config.n_params == 12 and tag.forward == res.hyper["forward"]
     s = tag.eval(te)
     ref = np.asarray(forward_quaternion(tag.params, te.pulses, te.mass))
-    np.testing.assert_allclose(s, ref, atol=1e-6)
+    np.testing.assert_allclose(s, ref, atol=1e-5)         # float32: jit fuses/reorders ops vs eager, a few ulp apart
     np.testing.assert_allclose(tag.predict(te), expit(s), atol=1e-12)
-    np.testing.assert_allclose(s, tag.eval(te, batch_size=7), atol=1e-6)      # batching is transparent
+    np.testing.assert_allclose(s, tag.eval(te, batch_size=7), atol=1e-5)      # batching is transparent
 
     tag.save(tmp_path / "model.json")
     tag2 = Tagger.load(tmp_path / "model.json")
@@ -69,7 +69,7 @@ def test_fitresult_and_tagger_roundtrip(sets, tmp_path):
     # scoring raw constituents == scoring their pulses; the test split's constituents are recovered by matching mass
     all_inputs = Pulses(const).get_data()
     idx = np.array([int(np.flatnonzero(np.isclose(all_inputs.mass, m))[0]) for m in te.mass])
-    np.testing.assert_allclose(tag2.eval_constituents(const[idx]), s, atol=1e-6)
+    np.testing.assert_allclose(tag2.eval_constituents(const[idx]), s, atol=1e-5)
 
 
 def test_tagger_forward_choice(sets):
