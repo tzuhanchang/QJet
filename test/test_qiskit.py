@@ -66,3 +66,13 @@ def test_noisy_backend_within_shot_noise(inputs):
     assert r.shape == r_std.shape == (6, 3)
     assert np.all(r_std > 0)
     np.testing.assert_allclose(r, np.asarray(r_ref), rtol=0, atol=0.15)
+
+
+def test_empty_batch_and_invalid_chunk_size(inputs):
+    """An empty batch gives empty Bloch vectors; max_pubs must be positive."""
+    _, d64 = inputs
+    p = make_params(3)
+    r, r_std = bloch_qiskit(p, d64.pulses[:0], d64.mass[:0], max_pubs=4)
+    assert r.shape == r_std.shape == (0, 3)
+    with pytest.raises(ValueError, match="max_pubs"):
+        bloch_qiskit(p, d64.pulses[:3], d64.mass[:3], max_pubs=0)

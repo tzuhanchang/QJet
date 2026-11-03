@@ -222,13 +222,17 @@ def bloch_qiskit(params: CircuitParams,
         mass (Array): jet mass, shape (B,).
         estimator: any `EstimatorV2` primitive, e.g. `qiskit.primitives.StatevectorEstimator` (exact, default),
             `qiskit_aer.primitives.EstimatorV2` (shot noise, optionally a device noise model) or
-            `qiskit_ibm_runtime.EstimatorV2` (IBM Quantum hardware).
+            `qiskit_ibm_runtime.EstimatorV2` (IBM Quantum hardware). `StatevectorEstimator` reports zero
+            standard errors even when `precision` adds noise.
         backend: Qiskit backend whose ISA the circuits are transpiled to; required for hardware and
-            for the fake backends, None for the plain one-qubit basis.
+            for the fake backends, None for the plain one-qubit basis. The transpiled circuits span all
+            qubits of the backend, which the default `StatevectorEstimator` cannot simulate beyond a few
+            tens of qubits: use `qiskit_aer.primitives.EstimatorV2.from_backend(backend)` instead.
         optimization_level (int): preset pass manager level, 0 translates only (no merging).
         barriers (bool): see `circuit_qiskit`.
         precision (float): target standard error of the expectation values (estimator default if None).
-        max_pubs (int): maximum number of circuits per `estimator.run` call (job size limit on hardware).
+        max_pubs (int): maximum number of circuits per `estimator.run` call (job size limit on hardware),
+            a positive integer or None for a single call.
         seed (int): transpiler seed.
 
     Returns:
@@ -237,20 +241,26 @@ def bloch_qiskit(params: CircuitParams,
     from qiskit.quantum_info import SparsePauliOp
     from qiskit.transpiler import generate_preset_pass_manager
 
+    if max_pubs is not None and int(max_pubs) < 1:
+        raise ValueError(f"max_pubs must be a positive integer, got {max_pubs}")
+
+    pulses = np.asarray(pulses, np.float64)
+    mass = np.asarray(mass, np.float64)
+    B = len(mass)
+    r, r_std = np.empty((B, 3)), np.empty((B, 3))
+    if B == 0:
+        return r, r_std
+
     if estimator is None:
         from qiskit.primitives import StatevectorEstimator
         estimator = StatevectorEstimator()
     target = {"backend": backend} if backend is not None else {"basis_gates": ["rz", "sx", "x"]}
     pm = generate_preset_pass_manager(optimization_level=optimization_level, seed_transpiler=seed, **target)
 
-    pulses = np.asarray(pulses, np.float64)
-    mass = np.asarray(mass, np.float64)
-    B = len(mass)
     circuits = pm.run([circuit_qiskit(params, pulses[b], mass[b], barriers=barriers) for b in range(B)])
     paulis = [SparsePauliOp(P) for P in "XYZ"]
     pubs = [(qc, [P.apply_layout(qc.layout) for P in paulis]) for qc in circuits]
 
-    r, r_std = np.empty((B, 3)), np.empty((B, 3))
     step = B if max_pubs is None else int(max_pubs)
     for i in range(0, B, step):
         result = estimator.run(pubs[i:i + step], precision=precision).result()
