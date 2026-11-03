@@ -147,3 +147,140 @@ def forward_qml(params: CircuitParams, pulses, mass, device=None):
 
     r = np.array([circuit(t[b], pulses[b, :, 0], pulses[b, :, 1:]) for b in range(len(mass))])
     return r @ np.asarray(params.w, np.float64) + float(params.c)
+
+
+def circuit_qiskit(params: CircuitParams, pulses, mass, *, barriers: bool = False):
+    r"""Qiskit circuit of a single jet, gate by gate, without measurement.
+
+    The gates are appended in the order they act: V = RZ(phi) RY(theta), the jet mass gate RZ(phi_J),
+    then for each pass the gate W_{l-1} (l > 0, as RZ RY RZ) followed by the pulses
+    R_i = exp(-i a_l e_i n_i.sigma / 2), each a Qiskit `RVGate` with rotation vector a_l e_i n_i.
+    Zero-energy (padding) constituents are skipped.
+
+    Args:
+        params (CircuitParams): circuit parameters.
+        pulses (Array): constituent pulses of one jet, shape (N, 4).
+        mass (float): jet mass.
+        barriers (bool): put a barrier after every gate so that the transpiler keeps the pulse sequence;
+            without barriers `Optimize1qGatesDecomposition` merges the whole circuit into one rotation.
+
+    Returns:
+        qiskit.QuantumCircuit: one-qubit circuit.
+    """
+    from qiskit import QuantumCircuit
+    from qiskit.circuit.library import RVGate, RYGate, RZGate
+
+    p = params.to_numpy()
+    pulses = np.asarray(pulses, np.float64)
+    e, n = pulses[:, 0], pulses[:, 1:4]
+    t = float(p.a_m) * np.log(float(mass) / params.config.m_ref)
+
+    qc = QuantumCircuit(1)
+
+    def add(gate):
+        qc.append(gate, [0])
+        if barriers:
+            qc.barrier()
+
+    # Start gate V
+    add(RYGate(float(p.V[0]))); add(RZGate(float(p.V[1])))
+    # Jet mass gate RZ(phi_J)
+    add(RZGate(t))
+    for l in range(params.config.n_passes):
+        if l > 0:
+            g = p.W[l - 1]
+            # Interleaved weight gate W_{l-1}
+            add(RZGate(float(g[0]))); add(RYGate(float(g[1]))); add(RZGate(float(g[2])))
+        for i in np.flatnonzero(e > 0):
+            # Pulse R_i
+            add(RVGate(*(float(p.a[l]) * e[i] * n[i])))
+    return qc
+
+
+def bloch_qiskit(params: CircuitParams,
+                 pulses,
+                 mass, *,
+                 estimator=None,
+                 backend=None,
+                 optimization_level: int = 1,
+                 barriers: bool = False,
+                 precision: float | None = None,
+                 max_pubs: int | None = None,
+                 seed: int = 0):
+    r"""Measure the final Bloch vectors r = (<X>, <Y>, <Z>) with a Qiskit `EstimatorV2` primitive.
+
+    One circuit per jet (`circuit_qiskit`) is transpiled with the preset pass manager of `backend`
+    (or, without a backend, to the IBM one-qubit basis {RZ, SX, X}) and sent to `estimator` with the
+    three Pauli observables. At `optimization_level >= 1` the pass `Optimize1qGatesDecomposition`
+    merges every jet's gate sequence into a single rotation (RZ SX RZ SX RZ), so the physical depth
+    is independent of the number of constituents and passes; `barriers=True` keeps the sequence
+    (about 2 SX per gate).
+
+    Args:
+        params (CircuitParams): circuit parameters.
+        pulses (Array): constituent pulses, shape (B, N, 4).
+        mass (Array): jet mass, shape (B,).
+        estimator: any `EstimatorV2` primitive, e.g. `qiskit.primitives.StatevectorEstimator` (exact, default),
+            `qiskit_aer.primitives.EstimatorV2` (shot noise, optionally a device noise model) or
+            `qiskit_ibm_runtime.EstimatorV2` (IBM Quantum hardware).
+        backend: Qiskit backend whose ISA the circuits are transpiled to; required for hardware and
+            for the fake backends, None for the plain one-qubit basis.
+        optimization_level (int): preset pass manager level, 0 translates only (no merging).
+        barriers (bool): see `circuit_qiskit`.
+        precision (float): target standard error of the expectation values (estimator default if None).
+        max_pubs (int): maximum number of circuits per `estimator.run` call (job size limit on hardware).
+        seed (int): transpiler seed.
+
+    Returns:
+        tuple: Bloch vectors r, shape (B, 3), and their standard errors as reported by the estimator.
+    """
+    from qiskit.quantum_info import SparsePauliOp
+    from qiskit.transpiler import generate_preset_pass_manager
+
+    if estimator is None:
+        from qiskit.primitives import StatevectorEstimator
+        estimator = StatevectorEstimator()
+    target = {"backend": backend} if backend is not None else {"basis_gates": ["rz", "sx", "x"]}
+    pm = generate_preset_pass_manager(optimization_level=optimization_level, seed_transpiler=seed, **target)
+
+    pulses = np.asarray(pulses, np.float64)
+    mass = np.asarray(mass, np.float64)
+    B = len(mass)
+    circuits = pm.run([circuit_qiskit(params, pulses[b], mass[b], barriers=barriers) for b in range(B)])
+    paulis = [SparsePauliOp(P) for P in "XYZ"]
+    pubs = [(qc, [P.apply_layout(qc.layout) for P in paulis]) for qc in circuits]
+
+    r, r_std = np.empty((B, 3)), np.empty((B, 3))
+    step = B if max_pubs is None else int(max_pubs)
+    for i in range(0, B, step):
+        result = estimator.run(pubs[i:i + step], precision=precision).result()
+        r[i:i + step] = np.stack([np.asarray(res.data.evs, np.float64) for res in result])
+        r_std[i:i + step] = np.stack([np.asarray(res.data.stds, np.float64) for res in result])
+    return r, r_std
+
+
+def forward_qiskit(params: CircuitParams, pulses, mass, *, return_bloch: bool = False, **kwargs):
+    r"""Compute the score with Qiskit, on a simulator or on IBM Quantum hardware.
+
+    This is an alternative to `forward_bloch` and `forward_quaternion` which, like `forward_qml`,
+    shares no arithmetic with them and cannot be used for training. The Bloch vector of every jet is
+    measured with `bloch_qiskit` and the score is s = w . r + c.
+
+    Args:
+        params (CircuitParams): circuit parameters.
+        pulses (Array): constituent pulses, shape (B, N, 4).
+        mass (Array): jet mass, shape (B,).
+        return_bloch (bool): whether to return the measured Bloch vectors as well.
+        **kwargs: passed to `bloch_qiskit` (estimator, backend, optimization_level, barriers, precision,
+            max_pubs, seed).
+
+    Example:
+        from qiskit_ibm_runtime import QiskitRuntimeService, EstimatorV2 as Estimator
+        backend = QiskitRuntimeService().least_busy(operational=True, simulator=False)
+        s, r = forward_qiskit(params, pulses, mass, estimator=Estimator(mode=backend), backend=backend,
+                              precision=0.02, return_bloch=True)
+    """
+    p = params.to_numpy()
+    r, _ = bloch_qiskit(params, pulses, mass, **kwargs)
+    s = r @ np.asarray(p.w, np.float64) + float(p.c)
+    return (s, r) if return_bloch else s

@@ -13,3 +13,6 @@ dependencies:
       - jax[cuda12]==0.10.2
       - optax==0.2.8
       - pennylane==0.45.1
+      - qiskit==2.6.1
+      - qiskit-aer==0.18.2
+      - qiskit-ibm-runtime==0.51.0
