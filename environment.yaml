@@ -1,0 +1,15 @@
+name: qml
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - numpy>=2.0
+  - scipy>=1.14
+  - scikit-learn>=1.5
+  - pytest>=8
+  - pip
+  - pip:
+      - jax[cuda12]==0.10.2
+      - optax==0.2.8
+      - pennylane==0.45.1
