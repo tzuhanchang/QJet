@@ -1,6 +1,6 @@
 import jax.numpy as jnp
 
-from .linalg import mm2
+from .linalg import half_rotation, mm2
 
 
 def rz(t):
@@ -47,21 +47,20 @@ def su2(g):
     return mm2(mm2(rz(g[..., 2]), ry(g[..., 1])), rz(g[..., 0]))
 
 
-def arbitrary_rotation(theta, n):
-    r"""An arbitrary qubit rotation by an angle `theta` about the axis `n`.
+def arbitrary_rotation(g):
+    r"""An arbitrary qubit rotation by the angle |g| about the axis g / |g|.
 
     .. math::
 
-        R_n(theta) = exp(-i theta n.sigma / 2) = cos(theta/2) I - i sin(theta/2) n.sigma.
+        R(g) = exp(-i g.sigma / 2) = cos(|g|/2) I - i sin(|g|/2) g.sigma / |g|.
 
     Args:
-        theta: rotation angle, shape (B,).
-        n: axis of the rotation, shape (B, 3).
+        g: rotation vector, shape (B, 3).
     """
-    c, s = jnp.cos(theta / 2), jnp.sin(theta / 2)
-    nx, ny, nz = n[..., 0], n[..., 1], n[..., 2]
-    return jnp.stack([jnp.stack([c - 1j * s * nz, -1j * s * (nx - 1j * ny)], -1),
-                      jnp.stack([-1j * s * (nx + 1j * ny), c + 1j * s * nz], -1)], -2)
+    c, v = half_rotation(g)
+    vx, vy, vz = v[..., 0], v[..., 1], v[..., 2]
+    return jnp.stack([jnp.stack([c - 1j * vz, -1j * (vx - 1j * vy)], -1),
+                      jnp.stack([-1j * (vx + 1j * vy), c + 1j * vz], -1)], -2)
 
 
 def opt_prod(U):

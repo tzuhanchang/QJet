@@ -1,8 +1,8 @@
 """The three forward passes against each other and against first principles, in both configurations.
 
 forward_qml (PennyLane default.qubit, native RZ/RY gates, <X>,<Y>,<Z> measured), forward_quaternion (real SO(3)
-arithmetic) and forward_bloch (complex 2x2 state vector) share only the parameters and the rotation angles and axes
-of `layer`.  All three must agree to float64 rounding when run in float64.  `layer` is checked by
+arithmetic) and forward_bloch (complex 2x2 state vector) share only the parameters and the rotation vectors of
+`layer`.  All three must agree to float64 rounding when run in float64.  `layer` is checked by
 test_matches_definition, which shares no code with `source.circuit`.
 """
 from dataclasses import replace
@@ -121,6 +121,24 @@ def test_matches_definition(inputs, L, irc_safe):
     s = np.asarray(forward_bloch(p, d64.pulses, d64.mass, dtype=jnp.float64))
     ref = [score_from_definition(p.to_numpy(), d64.pulses[b], d64.mass[b]) for b in range(len(d64))]
     np.testing.assert_allclose(s, ref, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("forward", [forward_bloch, forward_quaternion])
+def test_gradient_at_zero_rotation_vector(inputs, forward):
+    """A jet-encoding gate with a zero rotation vector is the identity, but its gradient is not zero."""
+    _, d64 = inputs
+    p = make_params(2)
+    p = replace(p, mu=0 * p.mu, nu=0 * p.nu, a_n=0 * p.a_n, a_m=0 * p.a_m)
+    loss = lambda P: jnp.sum(forward(P, d64.pulses, d64.mass, dtype=jnp.float64))
+    grad = jax.grad(loss)(p)
+    for k in ("mu", "nu", "a_n", "a_m"):
+        x = np.asarray(getattr(p, k), np.float64)
+        fd = np.zeros_like(x)                                   # central finite differences
+        for idx in np.ndindex(x.shape):
+            h = np.zeros_like(x); h[idx] = 1e-6
+            fd[idx] = (loss(replace(p, **{k: x + h})) - loss(replace(p, **{k: x - h}))) / 2e-6
+        assert np.abs(fd).max() > 1e-3, k
+        np.testing.assert_allclose(np.asarray(getattr(grad, k)), fd, rtol=0, atol=1e-6)
 
 
 @both_configs

@@ -90,25 +90,38 @@ def quat_pauli_rotation(theta, axis):
     return jnp.stack([c] + comps, -1)
 
 
-def quat_arbitrary_rotation(theta, n):
-    r"""Quaternion representation of the qubit rotation by an angle `theta` about the arbitrary axis `n`,
+def half_rotation(g):
+    r"""cos(|g|/2) and sin(|g|/2) g / |g| of the qubit rotation exp(-i g.sigma / 2).
+    A zero vector gives (1, 0), the identity, with the exact gradient (0, 1/2).
+
+    Args:
+        g: rotation vectors, shape (..., 3).
+    """
+    n2 = jnp.sum(g * g, -1)
+    # A zero vector takes a vanishing radius, for which sin(r / 2) / r = 1/2
+    r = jnp.sqrt(jnp.where(n2 > 0, n2, 1e-30))
+    return jnp.cos(0.5 * r), jnp.sin(0.5 * r)[..., None] * (g / r[..., None])
+
+
+def quat_arbitrary_rotation(g):
+    r"""Quaternion representation of the qubit rotation by the angle |g| about the arbitrary axis g / |g|,
     the counterpart of `arbitrary_rotation`. For a coordinate axis `quat_pauli_rotation` is cheaper.
 
     .. math::
 
-        R_n(theta) = exp(-i theta n.sigma / 2)
+        R(g) = exp(-i g.sigma / 2)
 
     Args:
-        theta: rotation angle, shape (...).
-        n: unit axis of the rotation, shape (..., 3).
+        g: rotation vectors, shape (..., 3).
     """
-    half = 0.5 * theta
-    return jnp.concatenate([jnp.cos(half)[..., None], jnp.sin(half)[..., None] * n], -1)
+    c, v = half_rotation(g)
+    return jnp.concatenate([c[..., None], v], -1)
 
 
 def angle_axis(g, xp=jnp):
     r"""Rotation angle |g| and unit axis g / |g| of the qubit rotation exp(-i g.sigma / 2).
-    A zero vector gives the angle 0, hence the identity, with a finite gradient.
+    A zero vector gives the angle 0, hence the identity. Not for differentiation: the gradient
+    at g = 0 is lost, use `half_rotation`.
 
     Args:
         g: rotation vectors, shape (..., 3).

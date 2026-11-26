@@ -31,10 +31,8 @@ def synthetic_constituents(rng, n_jets=40, n_max=30, n_min=3):
 
 
 def random_params(rng, config):
-    """Random values for every parameter of `config`, with pulse rotations of a few radians."""
-    p = {k: rng.normal(size=s) for k, s in config.param_shapes().items()}
-    p["a"] = rng.uniform(2.0, 15.0, p["a"].shape)
-    p["A"], p["B"], p["a_m"] = 5.0 * p["A"], 5.0 * p["B"], 3.0 * p["a_m"]
+    p = {k: rng.uniform(-1.0, 1.0, size=s) for k, s in config.param_shapes().items()}
+    p["a"] = rng.uniform(*config.a_init, p["a"].shape)
     return p
 
 
