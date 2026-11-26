@@ -30,13 +30,16 @@ def synthetic_constituents(rng, n_jets=40, n_max=30, n_min=3):
     return const
 
 
-def random_params(rng, n_passes):
-    return {"a": rng.uniform(2.0, 15.0, n_passes),
-            "W": rng.normal(size=(n_passes - 1, 3)),
-            "V": rng.normal(size=2),            # (theta, phi)
-            "a_m": 3.0 * rng.normal(),
-            "w": rng.normal(size=3),
-            "c": rng.normal()}
+def random_params(rng, config):
+    """Random values for every parameter of `config`, with pulse rotations of a few radians."""
+    p = {k: rng.normal(size=s) for k, s in config.param_shapes().items()}
+    p["a"] = rng.uniform(2.0, 15.0, p["a"].shape)
+    p["A"], p["B"], p["a_m"] = 5.0 * p["A"], 5.0 * p["B"], 3.0 * p["a_m"]
+    return p
+
+
+# Run a test in the nominal and in the IRC-safe configuration
+both_configs = pytest.mark.parametrize("irc_safe", [False, True], ids=["nominal", "irc-safe"])
 
 
 @pytest.fixture(scope="session")

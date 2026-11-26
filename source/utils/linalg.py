@@ -14,6 +14,27 @@ def mm2(A, B):
                       jnp.stack([c * e + d * g, c * f + d * h], -1)], -2)
 
 
+def poly2(A, B, n, xp=jnp):
+    r"""Evaluate the degree-two polynomial `A n + B n n` of the batched vectors `n`.
+
+    .. math::
+
+        g_k = \sum_a A_{ka} n_a + \sum_{a, b} B_{kab} n_a n_b
+
+    Args:
+        A: degree-one coefficients, shape (3, 3).
+        B: degree-two coefficients, the elements (B_k11, B_k22, B_k33, B_k12, B_k13, B_k23) of the
+            symmetric B_kab, shape (3, 6).
+        n: the batch of vectors, shape (..., 3).
+        xp: array module, `jax.numpy` or `numpy`.
+    """
+    x, y, z = n[..., 0], n[..., 1], n[..., 2]
+    xx, yy, zz, xy, xz, yz = x * x, y * y, z * z, 2 * x * y, 2 * x * z, 2 * y * z
+    return xp.stack([A[k, 0] * x + A[k, 1] * y + A[k, 2] * z
+                     + B[k, 0] * xx + B[k, 1] * yy + B[k, 2] * zz
+                     + B[k, 3] * xy + B[k, 4] * xz + B[k, 5] * yz for k in range(3)], -1)
+
+
 def quat_mul(a, b):
     r"""Quaternion product of two SU(2) elements `a` and `b`.
 
@@ -50,9 +71,14 @@ def quat_prod(q):
     return q[:, 0]
 
 
-def quat_rotation(theta, axis):
-    r"""Quaternion representation of an arbitrary qubit rotation 
-    by an angle `theta` about `axis`.
+def quat_pauli_rotation(theta, axis):
+    r"""Quaternion representation of the qubit rotation by an angle `theta` about a coordinate axis,
+    the counterpart of the `ry` and `rz` gates. For a rotation about an arbitrary axis use
+    `quat_arbitrary_rotation`.
+
+    .. math::
+
+        R_k(theta) = exp(-i theta sigma_k / 2)
 
     Args:
         theta: rotation angle.
@@ -62,6 +88,35 @@ def quat_rotation(theta, axis):
     z = jnp.zeros_like(theta)
     comps = [z, z, z]; comps[axis] = s
     return jnp.stack([c] + comps, -1)
+
+
+def quat_arbitrary_rotation(theta, n):
+    r"""Quaternion representation of the qubit rotation by an angle `theta` about the arbitrary axis `n`,
+    the counterpart of `arbitrary_rotation`. For a coordinate axis `quat_pauli_rotation` is cheaper.
+
+    .. math::
+
+        R_n(theta) = exp(-i theta n.sigma / 2)
+
+    Args:
+        theta: rotation angle, shape (...).
+        n: unit axis of the rotation, shape (..., 3).
+    """
+    half = 0.5 * theta
+    return jnp.concatenate([jnp.cos(half)[..., None], jnp.sin(half)[..., None] * n], -1)
+
+
+def angle_axis(g, xp=jnp):
+    r"""Rotation angle |g| and unit axis g / |g| of the qubit rotation exp(-i g.sigma / 2).
+    A zero vector gives the angle 0, hence the identity, with a finite gradient.
+
+    Args:
+        g: rotation vectors, shape (..., 3).
+        xp: array module, `jax.numpy` or `numpy`.
+    """
+    n2 = xp.sum(g * g, -1)
+    norm = xp.sqrt(xp.where(n2 > 0, n2, 1.0))
+    return xp.where(n2 > 0, norm, 0.0), g / norm[..., None]
 
 
 def quat_su2(g):
@@ -75,9 +130,9 @@ def quat_su2(g):
     Args:
         g: rotation angles.
     """
-    return quat_mul(quat_mul(quat_rotation(g[..., 2], 2),
-                             quat_rotation(g[..., 1], 1)),
-                             quat_rotation(g[..., 0], 2))
+    return quat_mul(quat_mul(quat_pauli_rotation(g[..., 2], 2),
+                             quat_pauli_rotation(g[..., 1], 1)),
+                             quat_pauli_rotation(g[..., 0], 2))
 
 
 def quat_to_rotmat(q):

@@ -7,7 +7,48 @@ import jax.numpy as jnp
 
 from .params import CircuitParams
 from .utils.gates import arbitrary_rotation, opt_prod, su2
-from .utils.linalg import quat_prod, quat_su2, quat_to_rotmat
+from .utils.linalg import angle_axis, poly2, quat_arbitrary_rotation, quat_prod, quat_su2, quat_to_rotmat
+
+
+def layer(config, params, l, e, n, log_m, xp=jnp):
+    r"""Rotations of layer `l`: the jet-encoding rotations, followed by the constituent rotations.
+    The gate `W` is applied by the caller.
+
+    Args:
+        config (CircuitConfig): circuit configuration.
+        params (dict): circuit parameters.
+        l (int): index of the layer, starting from 0.
+        e (Array): rest-frame energy fractions, shape (B, N).
+        n (Array): constituent directions in the jet basis, shape (B, N, 3).
+        log_m (Array): logarithm of the jet mass over `m_ref`, shape (B,).
+        xp: array module, `jax.numpy` or `numpy`.
+
+    Returns:
+        tuple: rotation angles, shape (B, K), and unit rotation axes, shape (B, K, 3), in the order the
+        rotations act. K = N + 2 for the nominal configuration; for the IRC-safe one, K = N + 1 in the
+        first layer and N in the others.
+    """
+    z_axis = xp.asarray([0.0, 0.0, 1.0], e.dtype)
+
+    if config.irc_safe:
+        theta, axis = params["a"][l] * e, n
+        if l == 0:
+            # Jet mass gate
+            theta = xp.concatenate([(params["a_m"] * log_m)[:, None], theta], 1)
+            axis = xp.concatenate([xp.broadcast_to(z_axis, (len(e), 1, 3)), axis], 1)
+        return theta, axis
+
+    log_n = xp.log(xp.sum(e > 0, -1).astype(e.dtype) / config.n_ref)[:, None]
+
+    # Jet encoding gates
+    if l == 0:
+        jet = [log_m[:, None] * params["a_m"] * z_axis, log_n * params["a_n"] * xp.asarray([1.0, 0.0, 0.0], e.dtype)]
+    else:
+        jet = [log_m[:, None] * params["mu"][l - 1], log_n * params["nu"][l - 1]]
+
+    # g(n) = A_l n + B_l n n
+    g = poly2(params["A"][l], params["B"][l], n, xp)
+    return angle_axis(xp.concatenate([xp.stack(jet, 1), e[..., None] * g], 1), xp)
 
 
 def forward_bloch(params: CircuitParams,
@@ -38,11 +79,11 @@ def forward_bloch(params: CircuitParams,
     B, _ = e.shape
 
     theta, phi = params['V'][0], params['V'][1]
-    t = params['a_m'] * jnp.log(mass / config.m_ref)
+    log_m = jnp.log(mass / config.m_ref)
 
-    # Trainable start state: RZ(t) RZ(phi) RY(theta) |0>
-    psi = jnp.stack([jnp.exp(-0.5j * t) * jnp.cos(theta / 2) * jnp.ones_like(t),
-                     jnp.exp(0.5j * t) * jnp.exp(1j * phi) * jnp.sin(theta / 2)], -1).astype(cdtype)
+    # Trainable start state: RZ(phi) RY(theta) |0>
+    psi = jnp.stack([jnp.cos(theta / 2) * jnp.ones_like(log_m),
+                     jnp.exp(1j * phi) * jnp.sin(theta / 2) * jnp.ones_like(log_m)], -1).astype(cdtype)
 
     # Product of pulses
     gates = []
@@ -50,8 +91,8 @@ def forward_bloch(params: CircuitParams,
         # W_l acts before the first pulse of pass l
         if l > 0:
             gates.append(jnp.broadcast_to(su2(params["W"][l - 1]), (B, 1, 2, 2)).astype(cdtype))
-        # R_i = exp(-i a_l e_i n_i.sigma / 2)
-        gates.append(arbitrary_rotation(params["a"][l] * e, n).astype(cdtype))
+        # Jet-encoding gate and constituent rotations R_i
+        gates.append(arbitrary_rotation(*layer(config, params, l, e, n, log_m)).astype(cdtype))
     # Compute the product with pairwise tree reduction
     U = opt_prod(jnp.concatenate(gates, 1))
 
@@ -89,22 +130,22 @@ def forward_quaternion(params: CircuitParams,
     n_jets = len(e)
 
     # Start state
-    t1 = params['a_m'] * jnp.log(mass / config.m_ref) + params['V'][1]
+    log_m = jnp.log(mass / config.m_ref)
+    t1 = params['V'][1]
     t2 = params['V'][0]
-    r0 = jnp.stack([jnp.sin(t2) * jnp.cos(t1), jnp.sin(t2) * jnp.sin(t1), jnp.cos(t2) * jnp.ones_like(t1)], -1)
+    r0 = jnp.stack([jnp.sin(t2) * jnp.cos(t1), jnp.sin(t2) * jnp.sin(t1), jnp.cos(t2)], -1)
 
     # Product of pulses
     passes = []
     for index in range(config.n_passes):
-        half = 0.5 * params['a'][index] * e
-        pulses_q = jnp.concatenate([jnp.cos(half)[..., None], jnp.sin(half)[..., None] * n], -1)
+        pulses_q = quat_arbitrary_rotation(*layer(config, params, index, e, n, log_m))
         if index > 0:
             between = jnp.broadcast_to(quat_su2(params['W'][index - 1]), (n_jets, 1, 4))
             pulses_q = jnp.concatenate([between, pulses_q], 1)
         passes.append(pulses_q)
     q = quat_prod(jnp.concatenate(passes, 1))
 
-    r = jnp.einsum("bij,bj->bi", quat_to_rotmat(q), r0, precision=jax.lax.Precision.HIGHEST)
+    r = jnp.einsum("bij,j->bi", quat_to_rotmat(q), r0, precision=jax.lax.Precision.HIGHEST)
     return jnp.sum(r * params['w'], -1) + params['c']
 
 
@@ -125,37 +166,34 @@ def forward_qml(params: CircuitParams, pulses, mass, device=None):
     if device is None:
         device = qml.device("default.qubit", wires=1)
 
+    p = params.to_numpy()
+
     @qml.qnode(device)
-    def circuit(t, e, n):
-        theta, phi = params.V
+    def circuit(log_m, e, n):
+        theta, phi = p.V
         qml.RY(theta, 0); qml.RZ(phi, 0)    # V
-        qml.RZ(t, 0)                        # RZ(phi_J)
-        for l in range(params.config.n_passes):
+        for l in range(p.config.n_passes):
             if l > 0:
-                g = params.W[l - 1]
+                g = p.W[l - 1]
                 qml.RZ(g[0], 0); qml.RY(g[1], 0); qml.RZ(g[2], 0)
-            for i in range(len(e)):
-                if e[i] <= 0:
+            for angle, axis in zip(*(x[0] for x in layer(p.config, p.to_dict(), l, e, n, log_m, np))):
+                if angle == 0:
                     continue
-                theta = np.arccos(np.clip(n[i, 2], -1.0, 1.0))
-                phi = np.arctan2(n[i, 1], n[i, 0])
-                qml.RZ(-phi, 0); qml.RY(-theta, 0); qml.RZ(params.a[l] * e[i], 0); qml.RY(theta, 0); qml.RZ(phi, 0)
+                # Rotation angles and axes
+                theta = np.arccos(np.clip(axis[2], -1.0, 1.0))
+                phi = np.arctan2(axis[1], axis[0])
+                qml.RZ(-phi, 0); qml.RY(-theta, 0); qml.RZ(angle, 0); qml.RY(theta, 0); qml.RZ(phi, 0)
         return qml.expval(qml.PauliX(0)), qml.expval(qml.PauliY(0)), qml.expval(qml.PauliZ(0))
 
     pulses = np.asarray(pulses, np.float64)
-    t = params.a_m * np.log(np.asarray(mass, np.float64) / params.config.m_ref)
+    log_m = np.log(np.asarray(mass, np.float64) / p.config.m_ref)
 
-    r = np.array([circuit(t[b], pulses[b, :, 0], pulses[b, :, 1:]) for b in range(len(mass))])
-    return r @ np.asarray(params.w, np.float64) + float(params.c)
+    r = np.array([circuit(log_m[b:b + 1], pulses[b:b + 1, :, 0], pulses[b:b + 1, :, 1:]) for b in range(len(mass))])
+    return r @ p.w + float(p.c)
 
 
 def circuit_qiskit(params: CircuitParams, pulses, mass, *, barriers: bool = False):
     r"""Qiskit circuit of a single jet, gate by gate, without measurement.
-
-    The gates are appended in the order they act: V = RZ(phi) RY(theta), the jet mass gate RZ(phi_J),
-    then for each pass the gate W_{l-1} (l > 0, as RZ RY RZ) followed by the pulses
-    R_i = exp(-i a_l e_i n_i.sigma / 2), each a Qiskit `RVGate` with rotation vector a_l e_i n_i.
-    Zero-energy (padding) constituents are skipped.
 
     Args:
         params (CircuitParams): circuit parameters.
@@ -172,8 +210,8 @@ def circuit_qiskit(params: CircuitParams, pulses, mass, *, barriers: bool = Fals
 
     p = params.to_numpy()
     pulses = np.asarray(pulses, np.float64)
-    e, n = pulses[:, 0], pulses[:, 1:4]
-    t = float(p.a_m) * np.log(float(mass) / params.config.m_ref)
+    e, n = pulses[None, :, 0], pulses[None, :, 1:4]
+    log_m = np.log(np.asarray([mass], np.float64) / params.config.m_ref)
 
     qc = QuantumCircuit(1)
 
@@ -184,16 +222,15 @@ def circuit_qiskit(params: CircuitParams, pulses, mass, *, barriers: bool = Fals
 
     # Start gate V
     add(RYGate(float(p.V[0]))); add(RZGate(float(p.V[1])))
-    # Jet mass gate RZ(phi_J)
-    add(RZGate(t))
     for l in range(params.config.n_passes):
         if l > 0:
             g = p.W[l - 1]
             # Interleaved weight gate W_{l-1}
             add(RZGate(float(g[0]))); add(RYGate(float(g[1]))); add(RZGate(float(g[2])))
-        for i in np.flatnonzero(e > 0):
-            # Pulse R_i
-            add(RVGate(*(float(p.a[l]) * e[i] * n[i])))
+        for angle, axis in zip(*(x[0] for x in layer(p.config, p.to_dict(), l, e, n, log_m, np))):
+            # Jet-encoding gate and constituent rotation R_i
+            if angle != 0:
+                add(RVGate(*(angle * axis)))
     return qc
 
 
@@ -272,9 +309,7 @@ def bloch_qiskit(params: CircuitParams,
 def forward_qiskit(params: CircuitParams, pulses, mass, *, return_bloch: bool = False, **kwargs):
     r"""Compute the score with Qiskit, on a simulator or on IBM Quantum hardware.
 
-    This is an alternative to `forward_bloch` and `forward_quaternion` which, like `forward_qml`,
-    shares no arithmetic with them and cannot be used for training. The Bloch vector of every jet is
-    measured with `bloch_qiskit` and the score is s = w . r + c.
+    This is an alternative to `forward_bloch` and `forward_quaternion`, like `forward_qml`.
 
     Args:
         params (CircuitParams): circuit parameters.

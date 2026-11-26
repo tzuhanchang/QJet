@@ -12,6 +12,7 @@ class Pulses(object):
         chunk_size: size of the data chunk during processing.
     """
     MASS_FLOOR = 1e-6 
+    CUT_TOL = 1e-9
 
     def __init__(
             self,
@@ -84,6 +85,8 @@ class Pulses(object):
         # Direction in new basis
         ns = np.stack([np.einsum("bkj,bj->bk", n, s) for s in (s1, s2, s3)], -1)
         psi = np.arctan2(ns[..., 1], ns[..., 0]) # azimuth angle about s3 axis (in the new basis)
+        # Edge case, jets with two back-to-back constituents: fix psi to +pi.
+        psi = np.where((ns[..., 0] < 0) & (np.abs(ns[..., 1]) <= self.CUT_TOL), np.pi, psi)
 
         # Order of pulses
         order = np.lexsort((np.where(valid, ns[..., 2], 1e9),

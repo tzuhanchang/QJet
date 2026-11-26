@@ -81,5 +81,6 @@ class Tagger:
 
     def __repr__(self) -> str:
         c = self.config
-        return (f"Tagger(L={c.n_passes}, m_ref={c.m_ref:g} GeV, n_params={c.n_params}, "
+        return (f"Tagger({'IRC-safe' if c.irc_safe else 'nominal'}, L={c.n_passes}, m_ref={c.m_ref:g} GeV, "
+                f"{'' if c.irc_safe else f'n_ref={c.n_ref:g}, '}n_params={c.n_params}, "
                 f"forward={self.forward}, dtype={self.dtype})")
