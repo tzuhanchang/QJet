@@ -28,6 +28,17 @@ jobs:
         id: date
         run: echo "week=$(date +%G-W%V)" >> "$GITHUB_OUTPUT"
 
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
       - name: Setup environment
         uses: mamba-org/setup-micromamba@v2
         with:
